@@ -1,89 +1,83 @@
-# Pathology Foundation Models
+# pathology-foundation-models
 
-Benchmarking pathology foundation models: UNI, CONCH, PLIP, Prov-GigaPath on downstream tasks
+Self supervised pretraining of a small pathology encoder on PathMNIST, followed
+by linear probing on the nine tissue classes. The point is to show the full
+recipe a foundation model would use, in a form small enough to run on a laptop
+CPU in a couple of minutes.
 
-`pathology` `foundation-model` `benchmark` `digital-pathology` `pytorch`
+## Idea
 
-## Overview
+A foundation encoder learns useful image features without labels. Here the
+encoder is trained with a SimCLR style contrastive objective: take a tile, make
+two augmented views of it, and push the two views of the same tile together in
+feature space while pushing different tiles apart. Once that is done the encoder
+is frozen and we fit a plain logistic regression on top of its features. The
+accuracy of that linear probe tells you how much real structure the encoder
+picked up, because a linear classifier cannot rescue a bad representation.
 
-This repository implements a complete pipeline for **pathology foundation models**, covering
-data preprocessing, model training, evaluation, and deployment.
+PathMNIST is a colorectal histology dataset from MedMNIST. Tiles are 28 by 28
+RGB images across nine tissue types such as adipose, lymphocytes, smooth muscle,
+and tumor epithelium.
 
-## Features
+## Layout
 
-- Clean, modular PyTorch implementation
-- Reproducible experiments with MLflow tracking
-- Comprehensive evaluation with standard benchmarks
-- ONNX export for production deployment
-- Detailed documentation and usage examples
+```
+src/
+  model.py    SmallEncoder (compact CNN) and the projection head
+  augment.py  cheap tensor level augmentations and the two view builder
+  ssl.py      NT-Xent contrastive loss and a single pretraining step
+  data.py     PathMNIST loading plus a synthetic generator for tests
+  probe.py    feature extraction and the logistic regression probe
+  train.py    end to end script: pretrain then probe on real PathMNIST
+tests/        pytest behavior tests, all CPU only, no downloads
+```
 
-## Installation
+## Running the real pipeline
 
-```bash
-git clone https://github.com/YOUR_USERNAME/pathology-foundation-models.git
-cd pathology-foundation-models
+Install the dependencies and run the training entrypoint. PathMNIST downloads a
+small data file on first use.
+
+```
 pip install -r requirements.txt
+python -m src.train --pretrain-steps 200 --n-train 4000
 ```
 
-## Quick Start
+The script prints the contrastive loss as it falls, then the linear probe
+accuracy on a held out test split. Pass smaller numbers for a quicker pass or
+larger ones for a better encoder.
 
-```python
-from src.model import Model
-from src.trainer import Trainer
-from src.config import Config
+## How the design keeps it fast
 
-config = Config.from_yaml("configs/default.yaml")
-model = Model(config)
-trainer = Trainer(model, config)
-trainer.train()
+The encoder is three convolutional blocks with batch norm and a global pool, so
+it stays tiny. Augmentations are flips, ninety degree rotations, and per channel
+brightness and contrast jitter, all done directly on tensors so nothing depends
+on a heavy image pipeline. The contrastive loss treats every other tile in the
+batch as a negative, so a single modest batch already gives a useful signal.
+
+## Tests
+
+The suite checks behavior rather than exact numbers, and runs entirely on CPU
+with synthetic tissue like data so there is nothing to download.
+
+```
+pip install -r requirements.txt
+pytest tests/ -q
 ```
 
-## Project Structure
+What the tests assert:
 
-```
-pathology-foundation-models/
-├── src/
-│   ├── model.py        # Model architecture
-│   ├── dataset.py      # Data loading and preprocessing
-│   ├── trainer.py      # Training loop
-│   ├── evaluate.py     # Evaluation metrics
-│   └── utils.py        # Helper utilities
-├── configs/
-│   └── default.yaml    # Default configuration
-├── notebooks/
-│   └── exploration.ipynb
-├── tests/
-│   └── test_model.py
-├── requirements.txt
-└── README.md
-```
+* the encoder and projection head produce the right shapes and finite values
+* the two view augmenter changes the image but keeps it in range
+* the NT-Xent loss is a positive scalar, scores aligned views below random
+  views, and is invariant to input scaling because it normalizes features
+* pretraining drives the contrastive loss down over a short run
+* a probe on the pretrained encoder beats a probe on a random untrained encoder,
+  and both beat chance
 
-## Results
+On the last run all ten tests passed in about five seconds.
 
-| Model | Dataset | Metric | Score |
-|-------|---------|--------|-------|
-| Baseline | Standard | Primary | - |
-| Ours | Standard | Primary | - |
+## Notes
 
-## Usage
-
-```bash
-# Train
-python train.py --config configs/default.yaml
-
-# Evaluate
-python evaluate.py --checkpoint checkpoints/best.pth
-
-# Export to ONNX
-python export.py --checkpoint checkpoints/best.pth
-```
-
-## References
-
-- Relevant papers and resources for pathology foundation models
-
-## License
-
-MIT
-
-# update 12
+The synthetic generator in `data.py` exists only so the tests never touch the
+network. The real story is `src/train.py` on actual PathMNIST. No benchmark
+numbers are quoted here on purpose: run it yourself and read the printout.
